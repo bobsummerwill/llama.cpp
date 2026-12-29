@@ -852,6 +852,105 @@ struct case_comp_padding : ctx_test {
     }
 };
 
+// - run the baseline prompt and generation with the K/V of the sparse attention layers in a file (--kv-offload-dir)
+// - the logits must match the baseline
+// - a HIP device must never read the file mapping itself, only a copy in a host compute buffer
+// - without a HIP device there must be no such copy
+struct case_kv_offload_dir : ctx_test {
+    const char * name() const override { return "kv_dir"; }
+
+    const char * description() const override {
+        return "K/V in a mapped file give the same logits, and no HIP device reads the mapping directly";
+    }
+
+    bool needs_baseline() const override { return true; }
+
+    std::string skip_reason(model_run & mr) const override {
+        ctx_opts opts;
+        opts.n_seq_max      = 2;
+        opts.kv_offload_dir = ".";
+        opts.quiet          = true;
+
+        return mr.ctx(opts) ? "" : "kv_offload_dir is not supported";
+    }
+
+    struct file_reads {
+        int  n_host   = 0;     // copies of the mapping to a host compute buffer
+        int  n_device = 0;     // inputs of a device split copied straight from the mapping
+        int  n_hip    = 0;     // the ones of a HIP device
+        bool has_hip  = false; // a HIP device computes a part of the graph
+    };
+
+    // only looks at the nodes, never asks for their data, so the splits are computed as usual
+    static bool cb_eval(ggml_tensor * t, bool ask, void * user_data) {
+        auto & reads = *(file_reads *) user_data;
+        if (!ask || ggml_backend_buffer_is_host(t->buffer)) {
+            const std::string name = t->name;
+            reads.n_host += ask && t->op == GGML_OP_CONT && name.find("cache_") == 0 && name.find("(host)") != std::string::npos;
+            return false;
+        }
+        ggml_backend_dev_t dev = ggml_backend_buft_get_device(ggml_backend_buffer_get_type(t->buffer));
+        const bool is_hip = dev && strcmp(ggml_backend_reg_name(ggml_backend_dev_backend_reg(dev)), "ROCm") == 0;
+        reads.has_hip |= is_hip;
+        for (const ggml_tensor * src : t->src) {
+            // the scheduler names the device copy of an input "<backend>#<input>#<copy>"
+            const std::string name = src ? src->name : "";
+            const bool is_kv = name.find("#cache_k_l") != std::string::npos || name.find("#cache_v_l") != std::string::npos;
+            if (is_kv && name.find("(host)") == std::string::npos) {
+                reads.n_device++;
+                if (is_hip) {
+                    TLOG_ERR("%s: %s reads %s\n", __func__, t->name, src->name);
+                    reads.n_hip++;
+                }
+            }
+        }
+        return false;
+    }
+
+    case_result run(model_run & mr) const override {
+        ctx_opts opts;
+        opts.n_seq_max      = 2;
+        opts.kv_offload_dir = ".";
+
+        const int n_prefix = (int) mr.tokens.size() - 1;
+        {
+            auto ctx  = mr.ctx(opts);
+            auto smpl = mr.sampler();
+            CTX_REQUIRE(ctx, "failed to create the context");
+
+            // the same batches as the baseline
+            CTX_REQUIRE(decode_seq(ctx.get(), mr.tokens, 0, n_prefix, 0, false) &&
+                        decode_one(ctx.get(), mr.tokens.back(), n_prefix), "failed to decode the prompt");
+
+            int n_past = n_prefix + 1;
+            CTX_REQUIRE(generate_tokens_compare(ctx.get(), smpl.get(), n_past, mr.params.n_predict, 0, mr.baseline, NMSE_THRESHOLD),
+                    "the logits differ from the baseline");
+        }
+
+        // one stream and one stream per sequence
+        // in contexts of their own, as an eval callback changes the types of the activations
+        for (const int kv_unified : { 1, 0 }) {
+            file_reads reads;
+
+            opts.kv_unified        = kv_unified;
+            opts.cb_eval           = cb_eval;
+            opts.cb_eval_user_data = &reads;
+
+            auto ctx = mr.ctx(opts);
+            CTX_REQUIRE(ctx, "failed to create the context");
+            CTX_REQUIRE(decode_seq(ctx.get(), mr.tokens, 0, n_prefix, 0, false) &&
+                        decode_one(ctx.get(), mr.tokens.back(), n_prefix), "failed to decode the prompt");
+
+            TLOG_INF("%s: kv_unified = %d, host copies = %d, direct device reads = %d (HIP = %d)\n", __func__,
+                    kv_unified, reads.n_host, reads.n_device, reads.n_hip);
+            CTX_REQUIRE(reads.n_hip == 0, "a HIP device reads the mapped file directly");
+            CTX_REQUIRE(reads.has_hip || reads.n_host == 0, "the mapped file is copied without a HIP device");
+        }
+
+        return case_result::pass();
+    }
+};
+
 std::vector<ctx_test_ptr> make_kv_cases() {
     std::vector<ctx_test_ptr> cases;
 
@@ -869,6 +968,7 @@ std::vector<ctx_test_ptr> make_kv_cases() {
     cases.push_back(std::make_unique<case_state_restore_fragmented>());
     cases.push_back(std::make_unique<case_noalloc>());
     cases.push_back(std::make_unique<case_comp_padding>());
+    cases.push_back(std::make_unique<case_kv_offload_dir>());
 
     return cases;
 }

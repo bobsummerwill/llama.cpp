@@ -121,6 +121,11 @@ struct ctx_opts {
 
     uint8_t fill = 0; // fill the cache buffers with this byte, 0 = disabled
 
+    const char * kv_offload_dir = nullptr; // nullptr = from params
+
+    ggml_backend_sched_eval_callback cb_eval = nullptr; // nullptr = from params
+    void * cb_eval_user_data = nullptr;
+
     // a probe that expects the context to be refused should not report it as an error
     bool quiet = false;
 };

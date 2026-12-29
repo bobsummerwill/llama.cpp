@@ -1408,6 +1408,7 @@ struct llm_graph_context {
             ggml_tensor * v_scale = nullptr) const;
 
     void build_attn_gather_file_kv(ggml_tensor *& k, ggml_tensor *& v, ggml_tensor *& kv_rows) const;
+    void build_attn_copy_file_kv(ggml_tensor *& k, ggml_tensor *& v, int il) const;
 
     llm_graph_input_attn_no_cache * build_attn_inp_no_cache() const;
 
