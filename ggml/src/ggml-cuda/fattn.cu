@@ -1254,7 +1254,16 @@ size_t ggml_cuda_flash_attn_ext_get_alloc_size(int device, const ggml_tensor * d
 
 void ggml_cuda_flash_attn_ext(ggml_backend_cuda_context & ctx, ggml_tensor * dst) {
     ggml_cuda_set_device(ctx.device);
-    switch (ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst)) {
+    const best_fattn_kernel fck_dbg = ggml_cuda_get_best_fattn_kernel(ggml_cuda_get_device(), dst);
+    if (getenv("LLAMA_FATTN_DEBUG")) {
+        const ggml_tensor * Q = dst->src[0]; const ggml_tensor * K = dst->src[1]; const ggml_tensor * M = dst->src[3];
+        const int n_kv_max_dbg = ggml_get_op_params_i32(dst, 4);
+        fprintf(stderr, "[fattn-debug] kernel=%d DKQ=%lld DV=%lld n_q=%lld n_head=%lld n_kv=%lld mask0=%lld mask1=%lld mask2=%lld kv_rows=%d n_kv_max=%d\n",
+            (int)fck_dbg, (long long)Q->ne[0], (long long)dst->src[2]->ne[0], (long long)Q->ne[1], (long long)Q->ne[2], (long long)K->ne[1],
+            M ? (long long)M->ne[0] : -1, M ? (long long)M->ne[1] : -1, M ? (long long)M->ne[2] : -1, dst->src[5] != nullptr, n_kv_max_dbg);
+        fflush(stderr);
+    }
+    switch (fck_dbg) {
         case BEST_FATTN_KERNEL_NONE:
             GGML_ABORT("fatal error");
         case BEST_FATTN_KERNEL_TILE:
