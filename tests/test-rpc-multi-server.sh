@@ -51,7 +51,8 @@ start_server() {
     return 1
 }
 
-# the TOP_K alloc size check needs a device whose alloc size depends on src0, e.g. Metal
+# the TOP_K and FLASH_ATTN_EXT alloc size checks need a device whose alloc size depends on srcs,
+# e.g. Metal (TOP_K) or CUDA/HIP/SYCL (FLASH_ATTN_EXT with quantized K/V)
 start_server "${TEST_RPC_DEVICE:-CPU}" "$test_dir/server-a.log"
 endpoint_a="127.0.0.1:${server_port}"
 start_server CPU "$test_dir/server-b.log"
